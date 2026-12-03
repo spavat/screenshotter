@@ -3,36 +3,11 @@ const { spawn } = require("child_process");
 const fs = require("fs");
 const path = require("path");
 
-const URL_FILE = "urls.txt";
-const OUT_DIR = "shots";
+const {
+	MODE, TEST_WAIT_MS, normalizeUrl, readUrls, screenshotPath, printTestReport,
+} = require("./common");
+
 const DEBUG_PORT = 9222;
-const TEST_WAIT_MS = 3000; // max extra wait in test mode to catch JS redirects
-
-// Usage: node screenshotter.js [mode=test]
-const MODE = (process.argv.find(a => /^(--)?mode=/.test(a)) ?? "mode=shot").split("=")[1];
-
-// Reduce a URL to host + path so harmless differences (http→https, www.,
-// trailing slash, query string, #hash) don't count as a redirect
-function normalizeUrl(u) {
-	const { hostname, pathname } = new URL(u);
-	return hostname.replace(/^www\./, "") + pathname.replace(/\/+$/, "");
-}
-
-// Parse a urls.txt line: "<url> [key=value ...]", e.g. "https://x.com wait=3000"
-//   wait     extra ms to wait after the page has loaded
-//   stretch  resize the viewport to the full page height before the screenshot
-//            (for backgrounds sized to the window, i.e. 100vh / fixed)
-function parseLine(line) {
-	const [url, ...params] = line.split(/\s+/);
-	const opts = { url, wait: 0, stretch: false };
-	for (const p of params) {
-		const [key, value] = p.split("=");
-		if (key === "wait" && /^\d+$/.test(value)) opts.wait = Number(value);
-		else if (key === "stretch" && value === undefined) opts.stretch = true;
-		else console.warn(`⚠ ${url}: ignoring unknown param "${p}"`);
-	}
-	return opts;
-}
 
 // Launch Chromium if it isn't already listening on the debug port
 async function ensureChromium() {
@@ -114,26 +89,11 @@ async function testRedirects(context, urls) {
 		}
 	}
 
-	console.log(`\n${urls.length - redirected.length - failed.length}/${urls.length} OK`);
-	if (redirected.length) {
-		console.log(`\nRedirected (${redirected.length}) — log in manually in Chromium, then re-run:`);
-		for (const r of redirected) console.log(`  ${r.url}\n    → ${r.finalUrl}`);
-	}
-	if (failed.length) {
-		console.log(`\nFailed to load (${failed.length}):`);
-		for (const f of failed) console.log(`  ${f.url}\n    ${f.error}`);
-	}
+	printTestReport(urls.length, redirected, failed, "Chromium");
 }
 
 async function main() {
-	const urls = fs
-		.readFileSync(URL_FILE, "utf8")
-		.split("\n")
-		.map(l => l.trim())
-		.filter(l => l && !l.startsWith("#"))
-		.map(parseLine);
-
-	fs.mkdirSync(OUT_DIR, { recursive: true });
+	const urls = readUrls();
 
 	const { browser, child } = await ensureChromium();
 	const context = browser.contexts()[0];
@@ -156,8 +116,7 @@ async function main() {
 			// never go network-idle (polling, websockets, analytics...)
 			await page.waitForLoadState("networkidle", { timeout: 5000 }).catch(() => { });
 			await page.waitForTimeout(wait);
-			const name = new URL(url).hostname.replace(/[^\w.-]/g, "_");
-			const file = path.join(OUT_DIR, `${new Date().toISOString().slice(0, 10)}_${name}.png`);
+			const file = screenshotPath(url);
 			if (stretch) await screenshotStretched(page, file);
 			else await page.screenshot({ path: file, fullPage: true });
 			console.log(`✓ ${url} → ${file}`);
